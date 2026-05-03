@@ -1,0 +1,316 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (matches auth.uid)
+    // Fields:
+    //   - uid: string (required, immutable)
+    //   - name: string (required, 1-50 chars)
+    //   - username: string (required, 3-20 chars, alphanumeric)
+    //   - avatar: string (optional, URL)
+    //   - cover: string (optional, URL)
+    //   - bio: string (optional, < 160 chars)
+    //   - location: string (optional, < 50 chars)
+    //   - website: string (optional, URL)
+    //   - joined: timestamp (required, immutable)
+    //   - role: string (required, enum: ['user', 'admin'])
+    //   - friendsCount: number (required, >= 0)
+    //   - postsCount: number (required, >= 0)
+    //
+    // Collection: posts
+    // Document ID: {postId}
+    // Fields:
+    //   - uid: string (required, immutable, matches author)
+    //   - authorName: string (required, 1-50 chars)
+    //   - authorAvatar: string (optional, URL)
+    //   - content: string (required, 1-2000 chars)
+    //   - image: string (optional, URL)
+    //   - timestamp: timestamp (required, immutable)
+    //   - likesCount: number (required, >= 0)
+    //   - commentsCount: number (required, >= 0)
+    //   - sharesCount: number (required, >= 0)
+    //
+    // Collection: messages
+    // Document ID: {messageId}
+    // Fields:
+    //   - uid: string (required, immutable, matches auth.uid)
+    //   - senderName: string (required)
+    //   - senderAvatar: string (optional, URL)
+    //   - text: string (required, 1-1000 chars)
+    //   - timestamp: timestamp (required, immutable)
+    //
+    // Collection: games
+    // Document ID: {gameId}
+    // Fields:
+    //   - title: string (required)
+    //   - category: string (required)
+    //   - players: string (required)
+    //   - rating: number (required)
+    //   - image: string (required, URL)
+    //   - isNew: bool (optional)
+    //   - isHot: bool (optional)
+    //
+    // Collection: stories
+    // Document ID: {storyId}
+    // Fields:
+    //   - uid: string (required, immutable, matches auth.uid)
+    //   - name: string (required)
+    //   - avatar: string (optional)
+    //   - image: string (required, URL)
+    //   - timestamp: timestamp (required, immutable)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
+        (request.auth.token.email == "SHAB.GNTEL@gmail.com" && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string && (
+        url.size() == 0 ||
+        (url.size() >= 7 && url[0:7] == "http://") || 
+        (url.size() >= 8 && url[0:8] == "https://")
+      );
+    }
+
+    function isValidImageUrl(url) {
+      return url is string && (
+        url.size() == 0 || 
+        (url.size() >= 7 && url[0:7] == "http://") || 
+        (url.size() >= 8 && url[0:8] == "https://") || 
+        (url.size() >= 11 && url[0:11] == "data:image/")
+      );
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasRequiredFields(['uid', 'name', 'username', 'joined', 'role']) &&
+        data.uid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.username is string && data.username.size() >= 3 &&
+        data.role in ['user', 'admin'] &&
+        (!('friendsCount' in data) || data.friendsCount is number) &&
+        (!('postsCount' in data) || data.postsCount is number) &&
+        (!('followersCount' in data) || data.followersCount is number) &&
+        (!('followingCount' in data) || data.followingCount is number) &&
+        (!('avatar' in data) || isValidImageUrl(data.avatar)) &&
+        (!('cover' in data) || isValidImageUrl(data.cover)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 100)) &&
+        (!('website' in data) || isValidUrl(data.website)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string || data.updatedAt is timestamp || data.updatedAt == null));
+    }
+
+    function isValidPost(data) {
+      return hasRequiredFields(['uid', 'authorName', 'content', 'timestamp', 'likesCount', 'commentsCount', 'sharesCount']) &&
+        data.uid == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+        data.content is string && data.content.size() <= 2000 &&
+        (data.content.size() >= 1 || ('image' in data) || ('video' in data)) &&
+        data.likesCount is number &&
+        data.commentsCount is number &&
+        data.sharesCount is number &&
+        (!('type' in data) || data.type in ['text', 'image', 'video']) &&
+        (!('image' in data) || isValidImageUrl(data.image)) &&
+        (!('video' in data) || isValidImageUrl(data.video)) &&
+        (!('authorAvatar' in data) || isValidImageUrl(data.authorAvatar));
+    }
+
+    function isValidMessage(data) {
+      return hasRequiredFields(['uid', 'senderName', 'text', 'timestamp']) &&
+        data.uid == request.auth.uid &&
+        data.senderName is string &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        (!('senderAvatar' in data) || isValidImageUrl(data.senderAvatar));
+    }
+
+    function isValidGame(data) {
+      return hasRequiredFields(['title', 'category', 'players', 'rating', 'image']) &&
+        data.title is string && data.category is string &&
+        data.players is string && data.rating is number &&
+        isValidUrl(data.image);
+    }
+
+    function isValidStory(data) {
+      return hasRequiredFields(['uid', 'authorName', 'image', 'timestamp']) &&
+        data.uid == request.auth.uid &&
+        data.authorName is string &&
+        isValidImageUrl(data.image);
+    }
+
+    function isValidConversation(data) {
+      return hasRequiredFields(['participants', 'updatedAt', 'lastMessage', 'unreadCount']) &&
+        data.participants is list &&
+        data.participants.size() == 2 &&
+        request.auth.uid in data.participants &&
+        data.lastMessage is string &&
+        data.unreadCount is map &&
+        (data.updatedAt is timestamp || data.updatedAt is string || data.updatedAt == null);
+    }
+
+    function isValidPrivateMessage(data) {
+      return hasRequiredFields(['senderId', 'text', 'timestamp']) &&
+        data.senderId == request.auth.uid &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 2000;
+    }
+
+    function isValidComment(data) {
+      return hasRequiredFields(['postId', 'uid', 'authorName', 'text', 'timestamp']) &&
+        data.uid == request.auth.uid &&
+        data.authorName is string &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        (!('authorAvatar' in data) || isValidImageUrl(data.authorAvatar));
+    }
+
+    function isValidNotification(data) {
+      return hasRequiredFields(['toId', 'type', 'fromId', 'fromName', 'read', 'timestamp']) &&
+        data.fromId == request.auth.uid &&
+        data.type in ['like', 'comment', 'follow'] &&
+        data.toId is string &&
+        data.fromName is string &&
+        data.read == false &&
+        (!('fromAvatar' in data) || isValidImageUrl(data.fromAvatar)) &&
+        (!('postId' in data) || (data.postId is string));
+    }
+
+    function isValidFollow(data) {
+      return hasRequiredFields(['followerId', 'followedId', 'timestamp']) &&
+        data.followerId == request.auth.uid &&
+        data.followedId is string &&
+        data.followerId != data.followedId;
+    }
+
+    function isValidSavedPost(data) {
+      return hasRequiredFields(['userId', 'postId', 'timestamp']) &&
+        data.userId == request.auth.uid &&
+        data.postId is string;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated(); 
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == 'user';
+      allow update: if isAuthenticated() && (
+        isOwner(userId) && isValidUser(request.resource.data) && 
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.joined == resource.data.joined
+      ) || (
+        // Allow updating followers/following counts via batches
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'followingCount', 'friendsCount'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /posts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidPost(request.resource.data);
+      allow update: if isAuthenticated() && (
+        (request.auth.uid == resource.data.uid && isValidPost(request.resource.data) && request.resource.data.timestamp == resource.data.timestamp) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount'])) // Social interactions
+      );
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.uid || isAdmin());
+    }
+
+    match /messages/{messageId} {
+      allow read: if isAuthenticated(); // Global chat
+      allow create: if isAuthenticated() && isValidMessage(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /games/{gameId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidGame(request.resource.data);
+    }
+    
+    match /conversations/{conversationId} {
+      allow get: if isAuthenticated();
+      allow list: if isAuthenticated() && request.auth.uid in resource.data.participants;
+      allow create: if isAuthenticated() && isValidConversation(request.resource.data);
+      allow update: if isAuthenticated() && request.auth.uid in resource.data.participants && (
+        request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastMessage', 'updatedAt', 'unreadCount'])
+      );
+      
+      match /messages/{messageId} {
+        allow read: if isAuthenticated() && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+        allow create: if isAuthenticated() && isValidPrivateMessage(request.resource.data) && 
+                      request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+      }
+    }
+
+    match /stories/{storyId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidStory(request.resource.data);
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.uid || isAdmin());
+    }
+
+    match /comments/{commentId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidComment(request.resource.data);
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.uid || isAdmin());
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && request.auth.uid == resource.data.toId;
+      allow create: if isAuthenticated() && isValidNotification(request.resource.data);
+      allow update: if isAuthenticated() && (
+        (request.auth.uid == resource.data.toId && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])) ||
+        (request.auth.uid == resource.data.fromId && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fromName', 'fromAvatar']))
+      );
+      allow delete: if isAuthenticated() && request.auth.uid == resource.data.toId;
+    }
+
+    match /follows/{followId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidFollow(request.resource.data);
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.followerId || isAdmin());
+    }
+
+    match /saved_posts/{savedPostId} {
+      allow read: if isAuthenticated() && request.auth.uid == resource.data.userId;
+      allow create: if isAuthenticated() && isValidSavedPost(request.resource.data);
+      allow delete: if isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+
+    // Default deny
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
